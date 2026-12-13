@@ -110,6 +110,7 @@ my $THIS_FILE = "Database.pm";
 # _age_out_data
 # _archive_table
 # _check_for_duplicates
+# _clean_large_tables
 # _find_column
 # _find_behind_database
 # _mark_database_as_behind
@@ -21309,6 +21310,153 @@ ORDER BY
 	
 	# Delete to hash.
 	delete $anvil->data->{duplicate_variables};
+	
+	return(0);
+}
+
+=head2 _clean_large_tables
+
+This looks at all historical tables and any with more than 50,000 records get pruned. This is done by looking at all entries in each history table to see if there 
+
+=cut
+sub _clean_large_tables
+{
+	my $self      = shift;
+	my $parameter = shift;
+	my $anvil     = $self->parent;
+	my $debug     = defined $parameter->{debug} ? $parameter->{debug} : 3;
+	$anvil->Log->entry({source => $THIS_FILE, line => __LINE__, level => $debug, key => "log_0125", variables => { method => "Database->_clean_large_tables()" }});
+	
+	# Log our start, as this takes some time to run.
+	my $vacuum     = 0;
+	my $start_time = time;
+	$anvil->Log->entry({source => $THIS_FILE, line => __LINE__, level => 1, key => "log_0623"});
+	foreach my $uuid (keys %{$anvil->data->{cache}{database_handle}})
+	{
+		$anvil->Log->variables({source => $THIS_FILE, line => __LINE__, level => $debug, list => { uuid => $uuid }});
+		
+		# Get a list of tables.
+		my $name  = $anvil->data->{database}{$uuid}{name} ? $anvil->data->{database}{$uuid}{name} : "anvil";
+		my $query = "SELECT table_name FROM information_schema.tables WHERE table_catalog = ".$anvil->Database->quote($name)." AND table_type = 'BASE TABLE' AND table_schema = 'history' ORDER BY table_name ASC;";
+		$anvil->Log->variables({source => $THIS_FILE, line => __LINE__, level => $debug, list => { 
+			uuid  => $uuid, 
+			query => $query, 
+		}});
+		
+		# Get the count of columns as well as the most recent one.
+		my $results   = $anvil->Database->query({uuid => $uuid, query => $query, source => $THIS_FILE, line => __LINE__});
+		my $row_count = @{$results};
+		$anvil->Log->variables({source => $THIS_FILE, line => __LINE__, level => $debug, list => { 
+			results   => $results, 
+			row_count => $row_count, 
+		}});
+		
+		foreach my $row (@{$results})
+		{
+			my $table = $row->[0];
+			next if $table eq "oui";
+			$anvil->Log->variables({source => $THIS_FILE, line => __LINE__, level => $debug, list => { table => $table }});
+			
+			# Find the UUID column.
+			my $column1 = $table."_uuid";
+			my $column2 = "";
+			my $column3 = "";
+			my $column4 = "";
+			$anvil->Log->variables({source => $THIS_FILE, line => __LINE__, level => 3, list => { column1 => $column1 }});
+			if ($table =~ /^(.*)s$/)
+			{
+				$column2 = $1."_uuid";
+				$anvil->Log->variables({source => $THIS_FILE, line => __LINE__, level => 3, list => { column2 => $column2 }});
+			}
+			if ($table =~ /^(.*)es$/)
+			{
+				$column3 = $1."_uuid";
+				$anvil->Log->variables({source => $THIS_FILE, line => __LINE__, level => 3, list => { column3 => $column3 }});
+			}
+			if ($table =~ /^(.*)ies$/)
+			{
+				$column4 = $1."y_uuid";
+				$anvil->Log->variables({source => $THIS_FILE, line => __LINE__, level => 3, list => { column4 => $column4 }});
+			}
+			my $query = "SELECT column_name FROM information_schema.columns WHERE table_catalog = 'anvil' AND table_schema = 'public' AND table_name = ".$anvil->Database->quote($table)." AND data_type = 'uuid' AND is_nullable = 'NO' AND column_name = ".$anvil->Database->quote($column1).";";
+			if ($column4)
+			{
+				$query = "SELECT column_name FROM information_schema.columns WHERE table_catalog = 'anvil' AND table_schema = 'public' AND table_name = ".$anvil->Database->quote($table)." AND data_type = 'uuid' AND is_nullable = 'NO' AND (column_name = ".$anvil->Database->quote($column1)." OR column_name = ".$anvil->Database->quote($column2)." OR column_name = ".$anvil->Database->quote($column3)." OR column_name = ".$anvil->Database->quote($column4).");";
+			}
+			elsif ($column3)
+			{
+				$query = "SELECT column_name FROM information_schema.columns WHERE table_catalog = 'anvil' AND table_schema = 'public' AND table_name = ".$anvil->Database->quote($table)." AND data_type = 'uuid' AND is_nullable = 'NO' AND (column_name = ".$anvil->Database->quote($column1)." OR column_name = ".$anvil->Database->quote($column2)." OR column_name = ".$anvil->Database->quote($column3).");";
+			}
+			elsif ($column2)
+			{
+				$query = "SELECT column_name FROM information_schema.columns WHERE table_catalog = 'anvil' AND table_schema = 'public' AND table_name = ".$anvil->Database->quote($table)." AND data_type = 'uuid' AND is_nullable = 'NO' AND (column_name = ".$anvil->Database->quote($column1)." OR column_name = ".$anvil->Database->quote($column2).");";
+			}
+			$anvil->Log->entry({source => $THIS_FILE, line => __LINE__, level => $debug, key => "log_0124", variables => { query => $query }});
+			my $uuid_column = $anvil->Database->query({query => $query, source => $THIS_FILE, line => __LINE__})->[0]->[0];
+			   $uuid_column = "" if not defined $uuid_column;
+			$anvil->Log->variables({source => $THIS_FILE, line => __LINE__, level => $debug, list => { uuid_column => $uuid_column }});
+			if (not $uuid_column)
+			{
+				# This is a problem
+				$anvil->Log->entry({source => $THIS_FILE, line => __LINE__, level => 1, priority => "err", key => "error_0311", variables => { table => $table }});
+				die;
+				next;
+			}
+			
+			# Get a list of column UUIDs
+			$query = "SELECT DISTINCT ".$uuid_column." FROM history.".$table." ORDER BY ".$uuid_column." ASC;";
+			$anvil->Log->variables({source => $THIS_FILE, line => __LINE__, level => $debug, list => { 
+				uuid  => $uuid, 
+				query => $query, 
+			}});
+			
+			# Get the count of columns as well as the most recent one.
+			my $results   = $anvil->Database->query({uuid => $uuid, query => $query, source => $THIS_FILE, line => __LINE__});
+			my $row_count = @{$results};
+			$anvil->Log->variables({source => $THIS_FILE, line => __LINE__, level => $debug, list => { 
+				results   => $results, 
+				row_count => $row_count, 
+			}});
+			
+			foreach my $row (@{$results})
+			{
+				my $this_uuid = $row->[0];
+				$anvil->Log->variables({source => $THIS_FILE, line => __LINE__, level => 3, list => { this_uuid => $this_uuid }});
+				
+				# How many records are there?
+				my $query = "SELECT COUNT(*) FROM history.".$table." WHERE ".$uuid_column." = ".$anvil->Database->quote($this_uuid).";";
+				$anvil->Log->entry({source => $THIS_FILE, line => __LINE__, level => 3, key => "log_0124", variables => { query => $query }});
+				my $uuid_count = $anvil->Database->query({query => $query, source => $THIS_FILE, line => __LINE__})->[0]->[0];
+				$anvil->Log->variables({source => $THIS_FILE, line => __LINE__, level => 3, list => { uuid_count => $uuid_count }});
+				if ($uuid_count > 150)
+				{
+					my $query = "SELECT modified_date FROM history.".$table." WHERE ".$uuid_column." = ".$anvil->Database->quote($this_uuid)." ORDER BY modified_date DESC OFFSET 100 LIMIT 1;";
+					$anvil->Log->entry({source => $THIS_FILE, line => __LINE__, level => $debug, key => "log_0124", variables => { query => $query }});
+					
+					my $delete_date = $anvil->Database->query({query => $query, source => $THIS_FILE, line => __LINE__})->[0]->[0];
+					$anvil->Log->variables({source => $THIS_FILE, line => __LINE__, level => $debug, list => { delete_date => $delete_date }});
+					
+					print "The table: [".$table."] with the UUID: [".$this_uuid."] has: [".$uuid_count."] historical records. Delete all records older than: [".$delete_date."]\n";
+					
+					$query = "DELETE FROM history.".$table." WHERE ".$uuid_column." = ".$anvil->Database->quote($this_uuid)." AND modified_date <= ".$anvil->Database->quote($delete_date).";";
+					$anvil->Log->variables({source => $THIS_FILE, line => __LINE__, level => $debug, list => { query => $query }});
+					$anvil->Database->write({debug => $debug, query => $query, source => $THIS_FILE, line => __LINE__});
+					
+					$vacuum = 1;
+					$anvil->Log->variables({source => $THIS_FILE, line => __LINE__, level => $debug, list => { vacuum => $vacuum }});
+				}
+			}
+		}
+	
+		if ($vacuum)
+		{
+			print "Vacuuming...\n";
+			$query = "VACUUM FULL;";
+			$anvil->Log->variables({source => $THIS_FILE, line => __LINE__, level => $debug, list => { query => $query }});
+			$anvil->Database->write({debug => $debug, query => $query, source => $THIS_FILE, line => __LINE__});
+		}
+	}
+	print "Cleaning complete.\n";
 	
 	return(0);
 }
