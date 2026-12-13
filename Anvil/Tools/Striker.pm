@@ -1204,6 +1204,7 @@ WHERE
 			{
 				foreach my $hash_ref (@{$parsed_xml->{machines}{$machine}{fences}{fence}})
 				{
+					next if not $hash_ref->{plug} && not $hash_ref->{port};
 					my $fence_name                                                                                                   = $hash_ref->{name};
 					   $anvil->data->{manifests}{manifest_uuid}{$manifest_uuid}{parsed}{machine}{$machine}{fence}{$fence_name}{port} = $hash_ref->{plug} ? $hash_ref->{plug} : $hash_ref->{port};
 					   $anvil->data->{manifests}{manifest_uuid}{$manifest_uuid}{parsed}{machine}{$machine}{fence}{$fence_name}{plug} = $hash_ref->{plug} ? $hash_ref->{plug} : $hash_ref->{port};
